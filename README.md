@@ -84,3 +84,7 @@ Built with **Blood 0.0.25** (`#02fef4fd`, store vintage `#e480e909`), installed 
 
 Places between cities take the nearest city's time zone, which can be wrong close to a border. Open sea uses nautical time.
 
+
+## Licence
+
+The code is [MIT](LICENSE). The data in `web/world.bin` keeps its own licences, listed above: GeoNames data is CC BY 4.0 and needs credit when you reuse it.
