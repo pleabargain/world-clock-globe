@@ -1,7 +1,7 @@
 namespace globe
 
 priv fn world() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.read("web/world.bin")?
+    std.sys.Fs.read("docs/world.bin")?
 }
 
 priv fn first_name(db: [u8], query: str) -> str {

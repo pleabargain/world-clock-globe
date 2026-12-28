@@ -1,4 +1,4 @@
-"""Builds web/world.bin and web/land.png from GeoNames, tzdata and Natural Earth.
+"""Builds docs/world.bin and docs/land.png from GeoNames, tzdata and Natural Earth.
 
 Usage: python -I tools/build_data.py DATA_DIR OUT_DIR
 

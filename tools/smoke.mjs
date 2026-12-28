@@ -1,7 +1,7 @@
-// Loads web/globe.wasm in Node, calls each export and times a render.
+// Loads docs/globe.wasm in Node, calls each export and times a render.
 // Usage: node tools/smoke.mjs
 import { readFileSync } from 'node:fs';
-const dir = new URL('../web/', import.meta.url);
+const dir = new URL('../docs/', import.meta.url);
 const { instance } = await WebAssembly.instantiate(readFileSync(new URL('globe.wasm', dir)));
 const e = instance.exports;
 e.__wasm_call_ctors?.();

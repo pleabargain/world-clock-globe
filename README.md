@@ -1,5 +1,7 @@
 # World clock globe
 
+**Live demo: https://pleabargain.github.io/world-clock-globe/**
+
 A world clock on a spinning globe, written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly.
 
 Type a city, region, country or coordinates, and the globe flies there and shows the local time. You can also drag the globe and read the time under the crosshair anywhere on Earth, including the open sea. The globe is lit by the real sun, with day, twilight and night shading, 15° time meridians, and city lights on the night side.
@@ -16,13 +18,15 @@ The WebAssembly module is **138 KB and imports nothing**.
 
 ## Run it
 
+Open the [live demo](https://pleabargain.github.io/world-clock-globe/), or run it locally:
+
 ```sh
-cd web
+cd docs
 python -m http.server 8000
 # open http://localhost:8000
 ```
 
-`web/` already contains the built `globe.wasm`, `world.bin` (cities, regions, countries and TZif files) and `land.png` (the land mask).
+`docs/` already contains the built `globe.wasm`, `world.bin` (cities, regions, countries and TZif files) and `land.png` (the land mask).
 
 ## Build it
 
@@ -30,11 +34,11 @@ You need **Blood 0.0.25**, Clang 16+ and `wasm-ld` (LLVM), and Python 3 with Pil
 
 ```sh
 blood test                                    # 10 tests, run natively
-blood build globe --target wasm32-unknown-unknown --emit cdylib -o web/globe.wasm
+blood build globe --target wasm32-unknown-unknown --emit cdylib -o docs/globe.wasm
 node tools/smoke.mjs                          # call every export from Node and time a render
 
 # Rebuild the data (download the sources listed in tools/build_data.py first)
-python tools/build_data.py DATA_DIR web
+python tools/build_data.py DATA_DIR docs
 ```
 
 | File | What it does |
@@ -46,7 +50,7 @@ python tools/build_data.py DATA_DIR web
 | `render.blood` | Orthographic globe rasterizer with sunlight, twilight, meridians and city lights |
 | `exports.blood` | The `@export("gl_*")` functions that JavaScript calls |
 | `globe_tests.blood` | Tests, including Berlin summer time, Casablanca in Ramadan and Berlin's June sunrise |
-| `web/` | The page (`index.html`, `app.js`) and the built assets |
+| `docs/` | The page (`index.html`, `app.js`) and the built assets; GitHub Pages serves this folder from `main` |
 | `tools/` | `build_data.py` (data builder) and `smoke.mjs` (Node test harness) |
 
 ## Blood: version used, and what it's like
@@ -87,4 +91,4 @@ Places between cities take the nearest city's time zone, which can be wrong clos
 
 ## Licence
 
-The code is [MIT](LICENSE). The data in `web/world.bin` keeps its own licences, listed above: GeoNames data is CC BY 4.0 and needs credit when you reuse it.
+The code is [MIT](LICENSE). The data in `docs/world.bin` keeps its own licences, listed above: GeoNames data is CC BY 4.0 and needs credit when you reuse it.
