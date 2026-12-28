@@ -1,0 +1,193 @@
+/// Draws the globe into an RGBA buffer: an orthographic view, lit by the real sun, with 15° time
+/// meridians, an atmosphere and city lights on the night side.
+namespace globe
+
+/// Where the camera looks and how large the picture is.
+@derive(Copy)
+pub struct View {
+    pub lat: f64
+    pub lon: f64
+    pub zoom: f64
+    pub w: u64
+    pub h: u64
+}
+
+/// The screen basis for a view: `c` points at the viewer, `e` right, `n` up.
+pub struct Frame {
+    pub c: Vec3
+    pub e: Vec3
+    pub n: Vec3
+    pub cx: f64
+    pub cy: f64
+    pub r: f64
+}
+
+pub fn frame_of(v: View) -> Frame {
+    let (sa, ca) = (v.lat * DEG).sin_cos()
+    let (so, co) = (v.lon * DEG).sin_cos()
+    let side = std.f64.min(v.w.to_f64(), v.h.to_f64())
+    Frame {
+        c: Vec3 { x: ca * co, y: ca * so, z: sa },
+        e: Vec3 { x: 0.0 - so, y: co, z: 0.0 },
+        n: Vec3 { x: 0.0 - sa * co, y: 0.0 - sa * so, z: ca },
+        cx: v.w.to_f64() / 2.0,
+        cy: v.h.to_f64() / 2.0,
+        r: side * 0.46 * v.zoom,
+    }
+}
+
+/// Screen position of a point, or `.None` when it is on the far side.
+pub fn project(f: Frame, lat: f64, lon: f64) -> Option<(f64, f64)> {
+    let p = unit(lat, lon)
+    if dot(p, f.c) < 0.0 { return .None }
+    .Some((f.cx + f.r * dot(p, f.e), f.cy - f.r * dot(p, f.n)))
+}
+
+/// The latitude and longitude under a screen position, or `.None` off the globe.
+pub fn unproject(f: Frame, x: f64, y: f64) -> Option<(f64, f64)> {
+    let nx = (x - f.cx) / f.r
+    let ny = (f.cy - y) / f.r
+    let r2 = nx * nx + ny * ny
+    if r2 > 1.0 { return .None }
+    let nz = (1.0 - r2).sqrt()
+    let p = Vec3 {
+        x: nz * f.c.x + nx * f.e.x + ny * f.n.x,
+        y: nz * f.c.y + nx * f.e.y + ny * f.n.y,
+        z: nz * f.c.z + nx * f.e.z + ny * f.n.z,
+    }
+    .Some((std.f64.clamp(p.z, -1.0, 1.0).asin() / DEG, std.f64.atan2(p.y, p.x) / DEG))
+}
+
+/// Land cover at a point, 0 (sea) to 1 (land), from an equirectangular mask `lw` by `lh`.
+pub fn land_at(land: [u8], lw: u64, lh: u64, lat: f64, lon: f64) -> f64 {
+    if lw == 0 || lh == 0 || land.len() < lw * lh { return 0.0 }
+    let u = (lon + 180.0) / 360.0 * lw.to_f64() - 0.5
+    let v = (90.0 - lat) / 180.0 * lh.to_f64() - 0.5
+    let fu = u.floor()
+    let fv = v.floor()
+    let tx = u - fu
+    let ty = v - fv
+    let x0 = (fu.to_i64() + lw.to_i64()).to_u64() % lw
+    let x1 = (x0 + 1) % lw
+    let y0 = std.f64.clamp(fv, 0.0, (lh - 1).to_f64()).to_u64()
+    let y1 = std.f64.clamp(fv + 1.0, 0.0, (lh - 1).to_f64()).to_u64()
+    let a = land[y0 * lw + x0].to_f64()
+    let b = land[y0 * lw + x1].to_f64()
+    let c = land[y1 * lw + x0].to_f64()
+    let d = land[y1 * lw + x1].to_f64()
+    let top = a + (b - a) * tx
+    let bottom = c + (d - c) * tx
+    (top + (bottom - top) * ty) / 255.0
+}
+
+@derive(Copy)
+priv struct Rgb {
+    r: f64
+    g: f64
+    b: f64
+}
+
+priv fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t }
+}
+
+priv fn put(mut px: [u8], o: u64, c: Rgb, a: f64) {
+    px[o] = c.r.to_u8()
+    px[o + 1] = c.g.to_u8()
+    px[o + 2] = c.b.to_u8()
+    px[o + 3] = (a * 255.0).to_u8()
+}
+
+/// Draws view `v` at `unix_ms` into `px` (`v.w * v.h * 4` bytes, straight alpha).
+/// `dark` picks the atmosphere for a dark page.
+pub fn render(land: [u8], lw: u64, lh: u64, db: [u8], mut px: [u8], v: View, unix_ms: f64, dark: bool) {
+    if px.len() < v.w * v.h * 4 { return }
+    let f = frame_of(v)
+    let s = sun_at(unix_ms)
+    let sv = unit(s.lat, s.lon)
+    let inv_r = 1.0 / f.r
+    let glow = 1.07
+    let sea_day = Rgb { r: 28.0, g: 112.0, b: 134.0 }
+    let sea_night = Rgb { r: 7.0, g: 30.0, b: 43.0 }
+    let land_day = Rgb { r: 236.0, g: 224.0, b: 178.0 }
+    let land_night = Rgb { r: 30.0, g: 58.0, b: 62.0 }
+    let dusk = Rgb { r: 255.0, g: 120.0, b: 84.0 }
+    let line = Rgb { r: 255.0, g: 255.0, b: 255.0 }
+    let halo = if dark { Rgb { r: 120.0, g: 214.0, b: 205.0 } } else { Rgb { r: 70.0, g: 160.0, b: 175.0 } }
+    let meridian_px = 0.9 * inv_r / DEG
+    for y in 0..v.h {
+        let ny = (f.cy - (y.to_f64() + 0.5)) * inv_r
+        for x in 0..v.w {
+            let nx = (x.to_f64() + 0.5 - f.cx) * inv_r
+            let o = (y * v.w + x) * 4
+            let r2 = nx * nx + ny * ny
+            let d = r2.sqrt()
+            let fade = 1.0 - std.f64.max(d - 1.0, 0.0) / (glow - 1.0)
+            let halo_a = if d < glow { fade * fade * 0.5 } else { 0.0 }
+            if r2 >= 1.0 {
+                put(mut px, o, halo, halo_a)
+                continue
+            }
+            let nz = (1.0 - r2).sqrt()
+            let p = Vec3 {
+                x: nz * f.c.x + nx * f.e.x + ny * f.n.x,
+                y: nz * f.c.y + nx * f.e.y + ny * f.n.y,
+                z: nz * f.c.z + nx * f.e.z + ny * f.n.z,
+            }
+            let lat = std.f64.clamp(p.z, -1.0, 1.0).asin() / DEG
+            let lon = std.f64.atan2(p.y, p.x) / DEG
+            let cover = land_at(land, lw, lh, lat, lon)
+            let sun_dot = dot(p, sv)
+            let lit = std.f64.smoothstep(-0.11, 0.05, sun_dot)
+            let sea = mix(sea_night, sea_day, lit)
+            let ground = mix(land_night, land_day, lit)
+            let col = mix(sea, ground, cover)
+            let band = (sun_dot + 0.03) / 0.06
+            col = mix(col, dusk, (0.0 - band * band).exp() * 0.32)
+
+            let cos_lat = std.f64.max((lat * DEG).cos(), 0.05)
+            let m_dist = (lon / 15.0 - (lon / 15.0).round()).abs() * 15.0
+            let m_w = meridian_px / cos_lat
+            let p_dist = (lat / 30.0 - (lat / 30.0).round()).abs() * 30.0
+            let grid = std.f64.max(1.0 - m_dist / m_w, 0.0) * 0.16 + std.f64.max(1.0 - p_dist / meridian_px, 0.0) * 0.10
+            col = mix(col, line, grid * (0.4 + 0.6 * lit))
+
+            let shade = 0.74 + 0.26 * nz
+            col = Rgb { r: col.r * shade, g: col.g * shade, b: col.b * shade }
+            let edge = std.f64.clamp((1.0 - d) * f.r, 0.0, 1.0)
+            col = mix(halo, col, edge)
+            put(mut px, o, col, edge + (1.0 - edge) * halo_a)
+        }
+    }
+
+    // City lights: the biggest cities glow where it is dark.
+    let n = std.num.min(city_count(db), 3000)
+    for i in 0..n {
+        let lat = city_lat(db, i)
+        let lon = city_lon(db, i)
+        let p = unit(lat, lon)
+        if dot(p, f.c) < 0.08 { continue }
+        let dark_t = 1.0 - std.f64.smoothstep(-0.1, 0.02, dot(p, sv))
+        if dark_t < 0.05 { continue }
+        let size = std.f64.clamp(((city_pop(db, i).to_f64() + 1.0).ln() - 11.5) / 4.5, 0.0, 1.0)
+        let glow_i = dark_t * (0.45 + 0.55 * size)
+        let sx = f.cx + f.r * dot(p, f.e)
+        let sy = f.cy - f.r * dot(p, f.n)
+        light(mut px, v, sx, sy, glow_i)
+        light(mut px, v, sx + 1.0, sy, glow_i * 0.4)
+        light(mut px, v, sx - 1.0, sy, glow_i * 0.4)
+        light(mut px, v, sx, sy + 1.0, glow_i * 0.4)
+        light(mut px, v, sx, sy - 1.0, glow_i * 0.4)
+    }
+}
+
+priv fn light(mut px: [u8], v: View, x: f64, y: f64, t: f64) {
+    if x < 0.0 || y < 0.0 { return }
+    let xi = x.to_u64()
+    let yi = y.to_u64()
+    if xi >= v.w || yi >= v.h { return }
+    let o = (yi * v.w + xi) * 4
+    px[o] = (px[o].to_f64() + 255.0 * t).to_u8()
+    px[o + 1] = (px[o + 1].to_f64() + 206.0 * t).to_u8()
+    px[o + 2] = (px[o + 2].to_f64() + 130.0 * t).to_u8()
+}

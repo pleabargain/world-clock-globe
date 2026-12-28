@@ -1,0 +1,87 @@
+/// Where the sun is overhead, from the low-precision solar formulas in the Astronomical Almanac
+/// (good to about 0.01 degrees between 1950 and 2050).
+namespace globe
+
+pub const DEG: f64 = 0.017_453_292_519_943_295
+
+/// `x` degrees folded into `[-180, 180)`.
+pub fn wrap180(x: f64) -> f64 { x - 360.0 * ((x + 180.0) / 360.0).floor() }
+
+/// The subsolar point and the equation of time at one instant.
+@derive(Copy)
+pub struct Sun {
+    /// Latitude where the sun is overhead (its declination), degrees.
+    pub lat: f64
+    /// Longitude where the sun is overhead, degrees.
+    pub lon: f64
+    /// Apparent minus mean solar time, in hours.
+    pub eot_hours: f64
+}
+
+/// The sun at `unix_ms` milliseconds since 1970-01-01T00:00:00Z.
+pub fn sun_at(unix_ms: f64) -> Sun {
+    let d = unix_ms / 86400000.0 - 10957.5
+    let g = (357.529 + 0.98560028 * d) * DEG
+    let q = 280.459 + 0.98564736 * d
+    let ecl = (q + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()) * DEG
+    let tilt = (23.439 - 0.00000036 * d) * DEG
+    let ra = std.f64.atan2(tilt.cos() * ecl.sin(), ecl.cos()) / DEG
+    let dec = (tilt.sin() * ecl.sin()).asin() / DEG
+    let gmst = 18.697374558 + 24.06570982441908 * d
+    Sun { lat: dec, lon: wrap180(ra - gmst * 15.0), eot_hours: wrap180(q - ra) / 15.0 }
+}
+
+/// A unit vector: x towards 0°N 0°E, y towards 0°N 90°E, z towards the North Pole.
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn unit(lat: f64, lon: f64) -> Vec3 {
+    let (sa, ca) = (lat * DEG).sin_cos()
+    let (so, co) = (lon * DEG).sin_cos()
+    Vec3 { x: ca * co, y: ca * so, z: sa }
+}
+
+pub fn dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// The sun's height above the horizon at a place, in degrees.
+pub fn sun_elevation(s: Sun, lat: f64, lon: f64) -> f64 {
+    let h = dot(unit(lat, lon), unit(s.lat, s.lon))
+    std.f64.clamp(h, -1.0, 1.0).asin() / DEG
+}
+
+/// Great-circle distance in kilometres.
+pub fn distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let c = std.f64.clamp(dot(unit(lat1, lon1), unit(lat2, lon2)), -1.0, 1.0)
+    let half = (1.0 - c) / 2.0
+    2.0 * 6371.0 * half.sqrt().asin()
+}
+
+/// Sunrise and sunset around one local day.
+@derive(Copy)
+pub struct Daylight {
+    /// 0 normal, 1 the sun stays up, 2 it stays down.
+    pub polar: u32
+    pub rise_ms: f64
+    pub set_ms: f64
+    pub noon_ms: f64
+}
+
+/// Sunrise and sunset on the calendar day that starts at `day_utc_ms` (that date's UTC midnight),
+/// at `lat`, `lon`. Uses the standard -0.833° altitude for refraction and the sun's radius.
+pub fn daylight(day_utc_ms: f64, lat: f64, lon: f64) -> Daylight {
+    let guess = day_utc_ms + (12.0 - lon / 15.0) * 3600000.0
+    let s0 = sun_at(guess)
+    let noon = guess - s0.eot_hours * 3600000.0
+    let s = sun_at(noon)
+    let (sp, cp) = (lat * DEG).sin_cos()
+    let (sd, cd) = (s.lat * DEG).sin_cos()
+    let cos_h = ((-0.833 * DEG).sin() - sp * sd) / (cp * cd)
+    if cos_h <= -1.0 { return Daylight { polar: 1, rise_ms: noon, set_ms: noon, noon_ms: noon } }
+    if cos_h >= 1.0 { return Daylight { polar: 2, rise_ms: noon, set_ms: noon, noon_ms: noon } }
+    let half_ms = cos_h.acos() / DEG / 15.0 * 3600000.0
+    Daylight { polar: 0, rise_ms: noon - half_ms, set_ms: noon + half_ms, noon_ms: noon }
+}

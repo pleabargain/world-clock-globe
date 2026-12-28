@@ -1,0 +1,99 @@
+/// Local time anywhere: a city's IANA zone through the `time` package's TZif reader, or the
+/// nautical zone (UTC plus whole hours by longitude) out at sea.
+namespace globe
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `+05:30` style.
+pub fn offset_text(secs: i64) -> str {
+    let sign = if secs < 0 { "-" } else { "+" }
+    let a = if secs < 0 { (0 - secs).to_u64() } else { secs.to_u64() }
+    "$sign${two(a / 3600)}:${two(a / 60 % 60)}"
+}
+
+/// The nautical zone at a longitude: UTC + round(lon / 15) hours.
+pub fn nautical_offset(lon: f64) -> i64 { (wrap180(lon) / 15.0).round().to_i64() * 3600 }
+
+/// What a zone says at one instant.
+pub struct ZoneNow {
+    pub offset: i64
+    pub is_dst: bool
+    pub abbrev: str
+}
+
+/// The zone at `unix_secs`. `zone` is an index into `world.bin`, or [[NONE]] for the nautical
+/// zone at `lon`.
+pub fn zone_now(db: [u8], zone: u32, lon: f64, unix_secs: i64) -> ZoneNow {
+    if zone == NONE || zone.to_u64() >= zone_count(db) {
+        let off = nautical_offset(lon)
+        let h = off / 3600
+        let label = if h == 0 { "UTC" } else if h > 0 { "UTC+$h" } else { "UTC$h" }
+        return ZoneNow { offset: off, is_dst: false, abbrev: label }
+    }
+    let s = zone_tzif(db, zone.to_u64())
+    let tz = time.TimeZone.parse(db[s.at..s.at + s.len]) ?? time.TimeZone.utc()
+    let info = tz.offset_at(unix_secs)
+    ZoneNow { offset: info.offset_secs.to_i64(), is_dst: info.is_dst, abbrev: info.abbrev }
+}
+
+priv fn hm(dt: std.time.DateTime) -> str { "${two(dt.time.hour.to_u64())}:${two(dt.time.minute.to_u64())}" }
+
+priv fn local_at(db: [u8], zone: u32, lon: f64, ms: f64) -> std.time.DateTime {
+    let secs = (ms / 1000.0).floor().to_i64()
+    let z = zone_now(db, zone, lon, secs)
+    std.time.at_offset(std.time.Timestamp { ns: secs * 1000000000 }, z.offset)
+}
+
+/// Words for the light at a sun elevation.
+pub fn phase_of(elevation: f64) -> str {
+    if elevation >= 6.0 { "Daylight" } else if elevation >= -0.833 { "Golden hour" } else if elevation >= -6.0 { "Civil twilight" } else if elevation >= -12.0 { "Nautical twilight" } else if elevation >= -18.0 { "Astronomical twilight" } else { "Night" }
+}
+
+/// Everything the page shows about a place's time, one field per line:
+/// time, 12-hour time, weekday, date, abbreviation, UTC offset, DST flag, zone name,
+/// sun elevation, light phase, offset seconds, local hour as a decimal, sunrise, sunset, day length.
+pub fn time_report(db: [u8], zone: u32, lat: f64, lon: f64, unix_ms: f64) -> str {
+    let secs = (unix_ms / 1000.0).floor().to_i64()
+    let z = zone_now(db, zone, lon, secs)
+    let dt = std.time.at_offset(std.time.Timestamp { ns: secs * 1000000000 }, z.offset)
+    let h = dt.time.hour.to_u64()
+    let m = dt.time.minute.to_u64()
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 }
+    let ampm = if h < 12 { "AM" } else { "PM" }
+    let day = dt.date.day.to_u64()
+    let weekday = std.time.weekday_long(std.time.weekday(dt.date))
+    let month = std.time.month_long(dt.date.month)
+    let zone_label: str = if zone == NONE || zone.to_u64() >= zone_count(db) {
+        "Nautical time"
+    } else {
+        let n = zone_name(db, zone.to_u64())
+        std.text.from_utf8_slice(db[n.at..n.at + n.len]) ?? ""
+    }
+    let sun = sun_at(unix_ms)
+    let el = sun_elevation(sun, lat, lon)
+    let local_hour = h.to_f64() + m.to_f64() / 60.0 + dt.time.second.to_u64().to_f64() / 3600.0
+
+    let day_ms = std.time.days_from_civil(dt.date).to_f64() * 86400000.0
+    let light = daylight(day_ms, lat, lon)
+    let rise: str = if light.polar == 1 { "Sun up all day" } else if light.polar == 2 { "Sun down all day" } else { hm(local_at(db, zone, lon, light.rise_ms)) }
+    let set: str = if light.polar == 0 { hm(local_at(db, zone, lon, light.set_ms)) } else { "" }
+    let span_min: u64 = if light.polar == 1 { 1440 } else if light.polar == 2 { 0 } else { ((light.set_ms - light.rise_ms) / 60000.0).round().to_u64() }
+
+    let out: str = ""
+    out.push("${two(h)}:${two(m)}:${two(dt.time.second.to_u64())}\n")
+    out.push("$h12:${two(m)} $ampm\n")
+    out.push("$weekday\n")
+    out.push("$day $month ${dt.date.year}\n")
+    out.push("${z.abbrev}\n")
+    out.push("UTC${offset_text(z.offset)}\n")
+    out.push(if z.is_dst { "1\n" } else { "0\n" })
+    out.push("$zone_label\n")
+    out.push("${el.round().to_i64()}\n")
+    out.push("${phase_of(el)}\n")
+    out.push("${z.offset}\n")
+    out.push("${(local_hour * 1000.0).round().to_u64()}\n")
+    out.push("$rise\n")
+    out.push("$set\n")
+    out.push("${span_min / 60} h ${span_min % 60} min")
+    out
+}

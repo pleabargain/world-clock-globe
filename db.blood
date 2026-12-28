@@ -1,0 +1,148 @@
+/// Reads `world.bin`, the city, region, country and time-zone table that `tools/build_data.py`
+/// writes. Every number is little endian; cities are sorted by population, largest first.
+namespace globe
+
+/// Marks "no city", "no zone" or "off the globe" in exported results.
+pub const NONE: u32 = 0xFFFF_FFFF
+
+priv const CITY_SIZE: u64 = 24
+priv const ZONE_SIZE: u64 = 16
+priv const COUNTRY_SIZE: u64 = 12
+priv const ADMIN_SIZE: u64 = 8
+
+/// A run of bytes inside `world.bin`.
+@derive(Copy)
+pub struct Span {
+    pub at: u64
+    pub len: u64
+}
+
+/// One city record.
+pub struct City {
+    pub lat: f64
+    pub lon: f64
+    pub pop: u32
+    pub name: Span
+    pub key: Span
+    pub zone: u32
+    pub country: u32
+    pub flags: u32
+    pub admin: u32
+}
+
+priv fn u16_at(b: [u8], o: u64) -> u32 { b[o].to_u32() | (b[o + 1].to_u32() << 8) }
+
+priv fn u32_at(b: [u8], o: u64) -> u32 { u16_at(b, o) | (u16_at(b, o + 2) << 16) }
+
+priv fn i32_at(b: [u8], o: u64) -> i32 { u32_at(b, o).to_i32() }
+
+/// Whether `db` starts with the `WCG1` header.
+pub fn is_world(db: [u8]) -> bool {
+    db.len() >= 64 && db[0] == 'W' && db[1] == 'C' && db[2] == 'G' && db[3] == '1'
+}
+
+pub fn city_count(db: [u8]) -> u64 { u32_at(db, 4).to_u64() }
+
+pub fn zone_count(db: [u8]) -> u64 { u32_at(db, 12).to_u64() }
+
+pub fn country_count(db: [u8]) -> u64 { u32_at(db, 20).to_u64() }
+
+pub fn admin_count(db: [u8]) -> u64 { u32_at(db, 28).to_u64() }
+
+priv fn strings_at(db: [u8]) -> u64 { u32_at(db, 36).to_u64() }
+
+priv fn city_off(db: [u8], i: u64) -> u64 { u32_at(db, 8).to_u64() + i * CITY_SIZE }
+
+/// Latitude of city `i` in degrees, without reading the rest of the record.
+pub fn city_lat(db: [u8], i: u64) -> f64 { i32_at(db, city_off(db, i)).to_f64() / 100000.0 }
+
+/// Longitude of city `i` in degrees.
+pub fn city_lon(db: [u8], i: u64) -> f64 { i32_at(db, city_off(db, i) + 4).to_f64() / 100000.0 }
+
+pub fn city_pop(db: [u8], i: u64) -> u32 { u32_at(db, city_off(db, i) + 8) }
+
+pub fn city_at(db: [u8], i: u64) -> City {
+    let o = city_off(db, i)
+    let text = strings_at(db) + u32_at(db, o + 12).to_u64()
+    let name_len = db[o + 16].to_u64()
+    City {
+        lat: i32_at(db, o).to_f64() / 100000.0,
+        lon: i32_at(db, o + 4).to_f64() / 100000.0,
+        pop: u32_at(db, o + 8),
+        name: Span { at: text, len: name_len },
+        key: Span { at: text + name_len, len: db[o + 17].to_u64() },
+        zone: u16_at(db, o + 18),
+        country: db[o + 20].to_u32(),
+        flags: db[o + 21].to_u32(),
+        admin: u16_at(db, o + 22),
+    }
+}
+
+/// The search key of city `i`: lowercase ASCII words separated by single spaces.
+pub fn city_key(db: [u8], i: u64) -> Span {
+    let o = city_off(db, i)
+    let text = strings_at(db) + u32_at(db, o + 12).to_u64()
+    let name_len = db[o + 16].to_u64()
+    Span { at: text + name_len, len: db[o + 17].to_u64() }
+}
+
+priv fn country_off(db: [u8], i: u64) -> u64 { u32_at(db, 24).to_u64() + i * COUNTRY_SIZE }
+
+pub fn country_name(db: [u8], i: u64) -> Span {
+    let o = country_off(db, i)
+    Span { at: strings_at(db) + u32_at(db, o).to_u64(), len: u16_at(db, o + 4).to_u64() }
+}
+
+/// The country's search keys joined by `|`: its name, then any aliases such as `usa`.
+pub fn country_keys(db: [u8], i: u64) -> Span {
+    let o = country_off(db, i)
+    let name = country_name(db, i)
+    Span { at: name.at + name.len, len: u16_at(db, o + 6).to_u64() }
+}
+
+/// The two-letter ISO code, in capitals.
+pub fn country_code(db: [u8], i: u64) -> Span { Span { at: country_off(db, i) + 8, len: 2 } }
+
+priv fn admin_off(db: [u8], i: u64) -> u64 { u32_at(db, 32).to_u64() + i * ADMIN_SIZE }
+
+pub fn admin_name(db: [u8], i: u64) -> Span {
+    let o = admin_off(db, i)
+    Span { at: strings_at(db) + u32_at(db, o).to_u64(), len: u16_at(db, o + 4).to_u64() }
+}
+
+pub fn admin_key(db: [u8], i: u64) -> Span {
+    let o = admin_off(db, i)
+    let name = admin_name(db, i)
+    Span { at: name.at + name.len, len: u16_at(db, o + 6).to_u64() }
+}
+
+priv fn zone_off(db: [u8], i: u64) -> u64 { u32_at(db, 16).to_u64() + i * ZONE_SIZE }
+
+/// The IANA name, such as `Europe/Berlin`.
+pub fn zone_name(db: [u8], i: u64) -> Span {
+    let o = zone_off(db, i)
+    Span { at: strings_at(db) + u32_at(db, o).to_u64(), len: u32_at(db, o + 4).to_u64() }
+}
+
+/// The zone's TZif file.
+pub fn zone_tzif(db: [u8], i: u64) -> Span {
+    let o = zone_off(db, i)
+    Span { at: u32_at(db, 44).to_u64() + u32_at(db, o + 8).to_u64(), len: u32_at(db, o + 12).to_u64() }
+}
+
+/// The index of the zone named `name`, or [[NONE]].
+pub fn find_zone(db: [u8], name: [u8]) -> u32 {
+    for i in 0..zone_count(db) {
+        let s = zone_name(db, i)
+        if bytes_eq(db[s.at..s.at + s.len], name) { return i.to_u32() }
+    }
+    NONE
+}
+
+pub fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}

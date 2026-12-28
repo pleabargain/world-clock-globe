@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>World clock globe</title>
+<meta name="claude:search" content="An interactive world clock on a spinning globe. Type a city or country to fly there and read its local time, date, time zone, daylight saving and sunrise, or drag the globe and read the time under the crosshair anywhere on Earth. The globe is lit by the real sun, with day, twilight and night, 15-degree time meridians and city lights. A time zone map and world time converter in one.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e6f1ef,#04181c);--ink:light-dark(#06282e,#e6f3f0);--soft:light-dark(#3b5d62,#9ec9c2);--line:light-dark(#c4dbd7,#123a40);--card:light-dark(#f6fbfa,#082a30);--accent:light-dark(#d9482a,#ff6b4a);--sea:light-dark(#1c7086,#8fd3c7)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+header{max-width:1240px;margin:0 auto;padding:18px 20px 0;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.05;margin:0;font-weight:800;letter-spacing:-.02em}
+header p{margin:0;color:var(--soft)}
+main{max-width:1240px;margin:0 auto;padding:12px 20px 28px;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;align-items:start}
+.stage{position:relative;aspect-ratio:1;width:min(100%,max(320px,calc(100vh - 110px)));margin:0 auto;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{width:100%;height:100%;display:block;cursor:grab;border-radius:50%}
+canvas:active{cursor:grabbing}
+.reticle{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgb(0 0 0/.35),inset 0 0 0 1px rgb(0 0 0/.35);pointer-events:none}
+.reticle::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:var(--accent);border-radius:50%}
+.tag{position:absolute;left:50%;top:calc(50% + 26px);transform:translateX(-50%);background:rgb(4 24 28/.82);color:#f1fbf9;padding:4px 10px;border-radius:999px;font-size:14px;font-weight:600;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums;max-width:92%;overflow:hidden;text-overflow:ellipsis}
+.sun{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;pointer-events:none;display:none}
+.zoom{position:absolute;right:4px;bottom:4px;display:flex;flex-direction:column;gap:8px}
+.zoom button{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--card);font-size:22px;font-weight:600;cursor:pointer}
+.hint{position:absolute;left:0;bottom:4px;font-size:13px;color:var(--soft);max-width:60%}
+.panel{display:grid;gap:18px}
+.search{position:relative}
+.search label{display:block;font-weight:600;margin-bottom:6px}
+.search input{width:100%;height:52px;border-radius:14px;border:2px solid var(--line);background:var(--card);padding:0 16px;font-size:17px}
+.search input:focus{border-color:var(--sea);outline:none}
+#list{position:absolute;z-index:5;left:0;right:0;top:100%;margin:6px 0 0;padding:6px;list-style:none;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 14px 40px rgb(0 0 0/.25)}
+#list[hidden]{display:none}
+#list li{padding:10px 12px;border-radius:10px;cursor:pointer;display:flex;justify-content:space-between;gap:12px}
+#list li span{color:var(--soft);font-size:14px;text-align:end}
+#list li[aria-selected=true]{background:var(--line)}
+.now{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px 22px}
+.place{font-size:24px;line-height:1.15;font-weight:800;margin:0}
+.where{color:var(--soft);margin:2px 0 0}
+.clock{font-size:clamp(52px,8vw,84px);line-height:1;font-weight:800;letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin:14px 0 4px}
+.date{font-size:18px;font-weight:600;margin:0}
+.facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin:16px 0 0;font-size:15px}
+.facts dt{color:var(--soft)}
+.facts dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--accent);color:#fff;margin-inline-start:6px;vertical-align:2px}
+.day{height:10px;border-radius:5px;margin:14px 0 4px;position:relative;background:var(--line)}
+.day i{position:absolute;top:0;bottom:0;border-radius:5px;background:var(--sea)}
+.day b{position:absolute;top:-4px;width:4px;height:18px;margin-left:-2px;border-radius:2px;background:var(--accent)}
+.daylabels{display:flex;justify-content:space-between;font-size:13px;color:var(--soft)}
+.saved h2{font-size:17px;margin:0 0 8px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.chip{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 6px 6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-variant-numeric:tabular-nums}
+.chip b{font-weight:800}
+.chip .x{width:30px;height:30px;border-radius:50%;border:0;background:transparent;color:var(--soft);cursor:pointer;font-size:18px}
+#pin{min-height:44px;padding:0 16px;border-radius:999px;border:2px solid var(--accent);background:transparent;color:var(--accent);font-weight:800;cursor:pointer}
+.status{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--soft);font-weight:600}
+footer{max-width:1240px;margin:0 auto;padding:0 20px 28px;color:var(--soft);font-size:13px}
+footer a{color:inherit}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}.stage{width:min(100%,560px)}.panel{order:-1}.now{order:2}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <h1>World clock globe</h1>
+  <p>Type a place, or spin the globe: the crosshair reads the local time.</p>
+</header>
+<main>
+  <div class="stage" id="stage">
+    <canvas id="globe" tabindex="0" role="img" aria-label="Globe"></canvas>
+    <div class="status" id="status">Loading the world…</div>
+    <div class="reticle" aria-hidden="true"></div>
+    <div class="tag" id="tag" aria-hidden="true"></div>
+    <svg class="sun" id="sun" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="6" fill="#ffd36b" stroke="#fff" stroke-width="2"/><g stroke="#ffd36b" stroke-width="2" stroke-linecap="round"><path d="M13 1v3M13 22v3M1 13h3M22 13h3M4.5 4.5l2 2M19.5 19.5l2 2M4.5 21.5l2-2M19.5 6.5l2-2"/></g></svg>
+    <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button></div>
+    <div class="hint">Drag to spin · tap a spot to go there · arrow keys work too</div>
+  </div>
+  <section class="panel">
+    <form class="search" id="form" role="search" autocomplete="off">
+      <label for="q">Find a place</label>
+      <input id="q" type="search" placeholder="City, region or country — or 48.85, 2.35" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" spellcheck="false">
+      <ul id="list" role="listbox" hidden></ul>
+    </form>
+    <article class="now" aria-live="polite">
+      <p class="place" id="place">—</p>
+      <p class="where" id="where"></p>
+      <p class="clock" id="clock">--:--:--</p>
+      <p class="date" id="date"></p>
+      <dl class="facts">
+        <dt>Time zone</dt><dd id="zone"></dd>
+        <dt>Your time</dt><dd id="diff"></dd>
+        <dt>Sun</dt><dd id="sunfact"></dd>
+      </dl>
+      <div class="day" id="dayBar" aria-hidden="true"><i id="dayFill"></i><b id="dayNow"></b></div>
+      <div class="daylabels"><span id="rise"></span><span id="len"></span><span id="set"></span></div>
+    </article>
+    <div class="saved">
+      <h2>Your places</h2>
+      <div class="row" id="chips"><button id="pin" type="button">+ Keep this place</button></div>
+    </div>
+  </section>
+</main>
+<footer>Time zones from the IANA tz database 2026f via tzdata 2026.6 · cities from <a href="https://www.geonames.org/">GeoNames</a> (CC BY 4.0) · coastlines from <a href="https://www.naturalearthdata.com/">Natural Earth</a> · computed in WebAssembly compiled from the <a href="https://github.com/anomalyco/blood">Blood</a> language. Places between cities take the nearest city's zone; open sea uses nautical time.</footer>
+<script type="module" src="app.js"></script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

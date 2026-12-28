@@ -1,0 +1,112 @@
+namespace globe
+
+priv fn world() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("web/world.bin")?
+}
+
+priv fn first_name(db: [u8], query: str) -> str {
+    let ids = search(db, query, 5)
+    if ids.len() == 0 { return "" }
+    let c = city_at(db, ids[0].to_u64())
+    std.text.from_utf8_slice(db[c.name.at..c.name.at + c.name.len]) ?? ""
+}
+
+priv fn line(report: str, n: u64) -> str {
+    let parts = report.split("\n")
+    if n < parts.len() { parts[n].clone() } else { "" }
+}
+
+test "match_rank orders exact, prefix and later-word matches" {
+    assert match_rank("london", "london") == 3
+    assert match_rank("londonderry", "london") == 2
+    assert match_rank("new york city", "york") == 1
+    assert match_rank("york", "new york") == 0
+    assert match_rank("", "a") == 0
+}
+
+test "wrap180 folds longitudes" {
+    assert wrap180(190.0) == -170.0
+    assert wrap180(-180.0) == -180.0
+    assert wrap180(45.0) == 45.0
+}
+
+test "the sun is over the Tropic of Cancer at the June solstice" {
+    let s = sun_at(1782043200000.0)
+    assert (s.lat - 23.44).abs() < 0.05
+    // At 12:00 UTC the sun is near the prime meridian, shifted by the equation of time.
+    assert s.lon.abs() < 1.0
+}
+
+test "offsets read like UTC+05:30" {
+    assert offset_text(19800) == "+05:30"
+    assert offset_text(-12600) == "-03:30"
+    assert offset_text(0) == "+00:00"
+    assert nautical_offset(-37.0) == -7200
+    assert nautical_offset(172.0) == 39600
+}
+
+test "search finds cities, capitals for countries and qualified names" {
+    let db = provide { std.sys.Host } { world()? }
+    assert is_world(db)
+    assert city_count(db) > 30000
+    assert first_name(db, "london") == "London"
+    assert first_name(db, "japan") == "Tokyo"
+    assert first_name(db, "paris, texas") == "Paris"
+    assert first_name(db, "portland, maine") == "Portland"
+    assert first_name(db, "sao paulo") == "São Paulo"
+}
+
+test "Berlin keeps summer time and Casablanca drops an hour in Ramadan" {
+    let db = provide { std.sys.Host } { world()? }
+    let berlin = find_zone(db, "Europe/Berlin")
+    assert berlin != NONE
+    let summer = time_report(db, berlin, 52.52, 13.4, 1782907200000.0)
+    assert line(summer, 0) == "14:00:00"
+    assert line(summer, 4) == "CEST"
+    assert line(summer, 5) == "UTC+02:00"
+    assert line(summer, 6) == "1"
+    let winter = time_report(db, berlin, 52.52, 13.4, 1768478400000.0)
+    assert line(winter, 0) == "13:00:00"
+    assert line(winter, 4) == "CET"
+
+    let casablanca = find_zone(db, "Africa/Casablanca")
+    let ramadan = time_report(db, casablanca, 33.59, -7.62, 1803124800000.0)
+    assert line(ramadan, 0) == "12:00:00"
+    let normal = time_report(db, casablanca, 33.59, -7.62, 1782907200000.0)
+    assert line(normal, 0) == "13:00:00"
+}
+
+test "Berlin's summer day is long and its winter day short" {
+    let db = provide { std.sys.Host } { world()? }
+    let berlin = find_zone(db, "Europe/Berlin")
+    let june = time_report(db, berlin, 52.52, 13.4, 1782043200000.0)
+    assert line(june, 14) == "16 h 50 min"
+    assert line(june, 12) == "04:43"
+    assert line(june, 13) == "21:33"
+}
+
+test "open sea uses nautical time" {
+    let db = provide { std.sys.Host } { world()? }
+    let mid_atlantic = time_report(db, NONE, 30.0, -40.0, 1782907200000.0)
+    assert line(mid_atlantic, 0) == "09:00:00"
+    assert line(mid_atlantic, 7) == "Nautical time"
+}
+
+test "projection and unprojection agree" {
+    let f = frame_of(View { lat: 30.0, lon: 40.0, zoom: 1.0, w: 400, h: 300 })
+    let (x, y) = project(f, 30.0, 40.0) ?? (0.0, 0.0)
+    assert (x - 200.0).abs() < 0.001 && (y - 150.0).abs() < 0.001
+    let (lat, lon) = unproject(f, 250.0, 120.0) ?? (0.0, 0.0)
+    let (x2, y2) = project(f, lat, lon) ?? (0.0, 0.0)
+    assert (x2 - 250.0).abs() < 0.001 && (y2 - 120.0).abs() < 0.001
+    assert project(f, -30.0, -140.0) is .None
+}
+
+test "render fills the disc and leaves the corners clear" {
+    let db = provide { std.sys.Host } { world()? }
+    let px: Vec<u8> = Vec.filled(64 * 64 * 4, 0)
+    render([], 0, 0, db, mut px, View { lat: 0.0, lon: 0.0, zoom: 1.0, w: 64, h: 64 }, 1782907200000.0, true)
+    let centre: u64 = (32 * 64 + 32) * 4
+    assert px[centre + 3] == 255u8
+    assert px[3] == 0u8
+}

@@ -1,0 +1,152 @@
+/// Finds cities by name. Queries arrive already folded to lowercase ASCII words (the page strips
+/// accents), optionally with a qualifier after a comma: `portland, oregon`, `paris, tx`.
+namespace globe
+
+priv fn starts_at(hay: [u8], at: u64, needle: [u8]) -> bool {
+    if at + needle.len() > hay.len() { return false }
+    for i in 0..needle.len() {
+        if hay[at + i] != needle[i] { return false }
+    }
+    true
+}
+
+/// How well `key` matches `q`: 3 the same, 2 `key` starts with `q`, 1 a later word does, 0 no match.
+pub fn match_rank(key: [u8], q: [u8]) -> u32 {
+    if q.len() == 0 || key.len() < q.len() { return 0 }
+    if starts_at(key, 0, q) {
+        return if key.len() == q.len() { 3 } else { 2 }
+    }
+    for j in 1..key.len() {
+        if key[j - 1] == ' ' && starts_at(key, j, q) { return 1 }
+    }
+    0
+}
+
+/// The best rank of `q` against `|`-separated keys.
+priv fn keys_rank(keys: [u8], q: [u8]) -> u32 {
+    let best: u32 = 0
+    let start: u64 = 0
+    for i in 0..keys.len() + 1 {
+        if i == keys.len() || keys[i] == '|' {
+            let r = match_rank(keys[start..i], q)
+            if r > best { best = r }
+            start = i + 1
+        }
+    }
+    best
+}
+
+/// `q` with spaces trimmed from both ends.
+priv fn trimmed(q: [u8]) -> Span {
+    let a: u64 = 0
+    let b: u64 = q.len()
+    while a < b && q[a] == ' ' { a += 1 }
+    while b > a && q[b - 1] == ' ' { b -= 1 }
+    Span { at: a, len: b - a }
+}
+
+/// Whether a two-letter qualifier names this country's ISO code.
+priv fn code_is(db: [u8], country: u64, q: [u8]) -> bool {
+    if q.len() != 2 { return false }
+    let c = country_code(db, country)
+    db[c.at] + 32 == q[0] && db[c.at + 1] + 32 == q[1]
+}
+
+/// Keeps the `k` best `(score, id)` pairs, best first.
+priv fn offer(mut scores: Vec<u64>, mut ids: Vec<u32>, k: u64, s: u64, id: u32) {
+    let n = scores.len()
+    if n == k && s <= scores[n - 1] { return }
+    scores.push(s)
+    ids.push(id)
+    let j: u64 = n
+    while j > 0 && scores[j - 1] < s {
+        scores[j] = scores[j - 1]
+        ids[j] = ids[j - 1]
+        j -= 1
+    }
+    scores[j] = s
+    ids[j] = id
+    scores.truncate(k)
+    ids.truncate(k)
+}
+
+/// Up to `k` city indices for `query`, best first.
+pub fn search(db: [u8], query: [u8], k: u64) -> Vec<u32> {
+    let comma: u64 = query.len()
+    for i in 0..query.len() {
+        if query[i] == ',' && comma == query.len() { comma = i }
+    }
+    let m = trimmed(query[0..comma])
+    let ma = m.at
+    let mb = m.at + m.len
+    let qa: u64 = 0
+    let qb: u64 = 0
+    if comma < query.len() {
+        let t = trimmed(query[comma + 1..])
+        qa = comma + 1 + t.at
+        qb = qa + t.len
+    }
+    let has_qual = qb > qa
+    let scores: Vec<u64> = []
+    let ids: Vec<u32> = []
+    if mb == ma { return ids }
+
+    // Countries named exactly by the query lead with their capital; qualifiers filter.
+    let nc = country_count(db)
+    let named_country: Vec<bool> = Vec.filled(256, false)
+    let qual_country: Vec<bool> = Vec.filled(256, false)
+    for c in 0..nc {
+        let ks = country_keys(db, c)
+        let keys = db[ks.at..ks.at + ks.len]
+        if keys_rank(keys, query[ma..mb]) == 3 { named_country[c] = true }
+        if has_qual && (keys_rank(keys, query[qa..qb]) >= 2 || code_is(db, c, query[qa..qb])) { qual_country[c] = true }
+    }
+    let na = admin_count(db)
+    let named_admin: Vec<bool> = Vec.filled(na, false)
+    let qual_admin: Vec<bool> = Vec.filled(na, false)
+    for a in 0..na {
+        let ks = admin_key(db, a)
+        let key = db[ks.at..ks.at + ks.len]
+        if match_rank(key, query[ma..mb]) == 3 { named_admin[a] = true }
+        if has_qual && match_rank(key, query[qa..qb]) >= 2 { qual_admin[a] = true }
+    }
+
+    for i in 0..city_count(db) {
+        let c = city_at(db, i)
+        let ks = c.key
+        let rank = match_rank(db[ks.at..ks.at + ks.len], query[ma..mb])
+        let base: f64 = if rank == 3 { 1000.0 } else if rank == 2 { 600.0 } else if rank == 1 { 300.0 } else { 0.0 }
+        let ci = c.country.to_u64()
+        let ai = c.admin.to_u64()
+        let country_lead = ci < 256 && named_country[ci] && c.flags & 1 == 1
+        let admin_lead = ai < na && named_admin[ai]
+        if country_lead { base = 1500.0 } else if admin_lead && base < 900.0 { base = 900.0 }
+        if base == 0.0 { continue }
+        if has_qual {
+            let ok = (ci < 256 && qual_country[ci]) || (ai < na && qual_admin[ai])
+            if !ok { continue }
+        }
+        if admin_lead { named_admin[ai] = false }
+        let capital: f64 = if c.flags & 1 == 1 { 30.0 } else { 0.0 }
+        let score = base + (c.pop.to_f64() + 1.0).ln() * 12.0 + capital
+        offer(mut scores, mut ids, k, score.to_u64(), i.to_u32())
+    }
+    ids
+}
+
+/// The city nearest to a point, by a flat-map distance that is good enough to pick a neighbour.
+pub fn nearest_city(db: [u8], lat: f64, lon: f64) -> u32 {
+    let shrink = (lat * DEG).cos()
+    let best: f64 = 1.0e30
+    let best_i: u32 = NONE
+    for i in 0..city_count(db) {
+        let dlat = city_lat(db, i) - lat
+        let dlon = wrap180(city_lon(db, i) - lon) * shrink
+        let d = dlat * dlat + dlon * dlon
+        if d < best {
+            best = d
+            best_i = i.to_u32()
+        }
+    }
+    best_i
+}

@@ -1,0 +1,137 @@
+/// The WebAssembly interface. Text results are UTF-8 written into `out`; each returns the whole
+/// length, which may exceed `out.len()` when `out` is too small.
+namespace globe
+
+priv fn emit(mut out: [u8], s: [u8]) -> u32 {
+    let _ = std.slice.copy_bytes(mut out, s)
+    s.len().to_u32()
+}
+
+priv fn put_i32(mut out: [u8], at: u64, v: i32) {
+    let u = v.to_u32()
+    out[at] = u.to_u8()
+    out[at + 1] = (u >> 8).to_u8()
+    out[at + 2] = (u >> 16).to_u8()
+    out[at + 3] = (u >> 24).to_u8()
+}
+
+priv fn view_of(vlat: f64, vlon: f64, zoom: f64, w: u32, h: u32) -> View {
+    View { lat: vlat, lon: vlon, zoom, w: w.to_u64(), h: h.to_u64() }
+}
+
+/// The number of cities in `db`, or 0 when it is not a `world.bin`.
+@export("gl_check")
+pub fn gl_check(db: [u8]) -> u32 { if is_world(db) { city_count(db).to_u32() } else { 0 } }
+
+/// Writes up to `out.len() / 4` matching city indices (u32 LE), best first; returns how many.
+@export("gl_search")
+pub fn gl_search(db: [u8], query: [u8], mut out: [u8]) -> u32 {
+    if !is_world(db) { return 0 }
+    let ids = search(db, query, out.len() / 4)
+    for i in 0..ids.len() {
+        put_i32(mut out, i * 4, ids[i].to_i32())
+    }
+    ids.len().to_u32()
+}
+
+/// The city whose time applies at a point: the nearest city on land, or one within 60 km of a
+/// point at sea. Returns [[NONE]] for open sea, where nautical time applies.
+@export("gl_locate")
+pub fn gl_locate(db: [u8], land: [u8], lw: u32, lh: u32, lat: f64, lon: f64) -> u32 {
+    if !is_world(db) { return NONE }
+    let i = nearest_city(db, lat, lon)
+    if i == NONE { return NONE }
+    let km = distance_km(lat, lon, city_lat(db, i.to_u64()), city_lon(db, i.to_u64()))
+    let on_land = land_at(land, lw.to_u64(), lh.to_u64(), lat, lon) >= 0.5
+    if on_land || km <= 60.0 { i } else { NONE }
+}
+
+/// Kilometres from a point to city `city`.
+@export("gl_distance")
+pub fn gl_distance(db: [u8], city: u32, lat: f64, lon: f64) -> f64 {
+    if !is_world(db) || city.to_u64() >= city_count(db) { return 0.0 }
+    distance_km(lat, lon, city_lat(db, city.to_u64()), city_lon(db, city.to_u64()))
+}
+
+/// Lines: name, region, country, ISO code, latitude, longitude, population, zone index.
+@export("gl_city")
+pub fn gl_city(db: [u8], city: u32, mut out: [u8]) -> u32 {
+    if !is_world(db) || city.to_u64() >= city_count(db) { return 0 }
+    let c = city_at(db, city.to_u64())
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(db[c.name.at..c.name.at + c.name.len])
+    b.push_byte('\n')
+    if c.admin.to_u64() < admin_count(db) {
+        let a = admin_name(db, c.admin.to_u64())
+        b.push_bytes(db[a.at..a.at + a.len])
+    }
+    b.push_byte('\n')
+    if c.country.to_u64() < country_count(db) {
+        let n = country_name(db, c.country.to_u64())
+        b.push_bytes(db[n.at..n.at + n.len])
+        b.push_byte('\n')
+        let k = country_code(db, c.country.to_u64())
+        b.push_bytes(db[k.at..k.at + k.len])
+    } else {
+        b.push_byte('\n')
+    }
+    b.push_str("\n${c.lat}\n${c.lon}\n${c.pop}\n${c.zone}")
+    emit(mut out, b)
+}
+
+/// The time report for a zone index (or [[NONE]] for nautical time) at a point; see
+/// [[time_report]] for its lines.
+@export("gl_time")
+pub fn gl_time(db: [u8], zone: u32, lat: f64, lon: f64, unix_ms: f64, mut out: [u8]) -> u32 {
+    if !is_world(db) { return 0 }
+    emit(mut out, time_report(db, zone, lat, lon, unix_ms))
+}
+
+/// The zone index for an IANA name such as `Asia/Tokyo`, or [[NONE]].
+@export("gl_zone")
+pub fn gl_zone(db: [u8], name: [u8]) -> u32 { if is_world(db) { find_zone(db, name) } else { NONE } }
+
+/// Draws the globe into `px` (`w * h * 4` RGBA bytes). Returns 1 when drawn.
+@export("gl_render")
+pub fn gl_render(land: [u8], lw: u32, lh: u32, db: [u8], mut px: [u8], w: u32, h: u32, vlat: f64, vlon: f64, zoom: f64, unix_ms: f64, dark: u32) -> u32 {
+    if !is_world(db) || px.len() < w.to_u64() * h.to_u64() * 4 { return 0 }
+    render(land, lw.to_u64(), lh.to_u64(), db, mut px, view_of(vlat, vlon, zoom, w, h), unix_ms, dark == 1)
+    1
+}
+
+/// Screen position of a point as `x << 16 | y` in whole pixels, or [[NONE]] on the far side.
+@export("gl_project")
+pub fn gl_project(lat: f64, lon: f64, vlat: f64, vlon: f64, zoom: f64, w: u32, h: u32) -> u32 {
+    match project(frame_of(view_of(vlat, vlon, zoom, w, h)), lat, lon) {
+        .Some((x, y)) => {
+            if x < 0.0 || y < 0.0 || x >= 65535.0 || y >= 65535.0 { return NONE }
+            (x.round().to_u32() << 16) | y.round().to_u32()
+        }
+        .None => NONE,
+    }
+}
+
+/// The point under screen position `x`, `y`: writes latitude and longitude in millionths of a
+/// degree (two i32 LE) and returns 1, or returns 0 off the globe.
+@export("gl_unproject")
+pub fn gl_unproject(x: f64, y: f64, vlat: f64, vlon: f64, zoom: f64, w: u32, h: u32, mut out: [u8]) -> u32 {
+    if out.len() < 8 { return 0 }
+    match unproject(frame_of(view_of(vlat, vlon, zoom, w, h)), x, y) {
+        .Some((lat, lon)) => {
+            put_i32(mut out, 0, (lat * 1000000.0).round().to_i32())
+            put_i32(mut out, 4, (lon * 1000000.0).round().to_i32())
+            1
+        }
+        .None => 0,
+    }
+}
+
+/// Where the sun is overhead: latitude and longitude in millionths of a degree (two i32 LE).
+@export("gl_sun")
+pub fn gl_sun(unix_ms: f64, mut out: [u8]) -> u32 {
+    if out.len() < 8 { return 0 }
+    let s = sun_at(unix_ms)
+    put_i32(mut out, 0, (s.lat * 1000000.0).round().to_i32())
+    put_i32(mut out, 4, (s.lon * 1000000.0).round().to_i32())
+    1
+}
