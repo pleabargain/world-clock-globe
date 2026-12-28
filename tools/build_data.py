@@ -153,6 +153,7 @@ def main(data, out):
         fh.write(header)
         for s in sections:
             fh.write(s)
+    write_json(os.path.join(out, "world.bin"), os.path.join(out, "world.json"))
     print(f"world.bin: {pos} bytes, {len(rows)} cities, {len(zone_names)} zones, "
           f"{len(countries)} countries, {len(admins)} regions")
 
@@ -175,6 +176,16 @@ def main(data, out):
     img = img.resize((W // 2, H // 2), Image.BOX)
     img.save(os.path.join(out, "land.png"), optimize=True)
     print(f"land.png: {os.path.getsize(os.path.join(out, 'land.png'))} bytes")
+
+
+def write_json(bin_path, json_path, chunk=65536):
+    """world.json: world.bin as a JSON array of base64 chunks, one per line, for hosts that
+    serve only text data files to a page."""
+    import base64
+    data = open(bin_path, "rb").read()
+    parts = [json.dumps(base64.b64encode(data[i:i + chunk]).decode("ascii")) for i in range(0, len(data), chunk)]
+    with open(json_path, "w", encoding="ascii") as fh:
+        fh.write("[\n" + ",\n".join(parts) + "\n]\n")
 
 
 if __name__ == "__main__":

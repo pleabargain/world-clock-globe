@@ -34,6 +34,14 @@ async function fetchBytes(url, label, onProgress) {
   return all;
 }
 
+// world.json is world.bin as a JSON array of base64 chunks: hosts serve it like any data file.
+function fromChunks(jsonBytes) {
+  const chunks = JSON.parse(dec.decode(jsonBytes)).map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+  const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  return all;
+}
+
 async function boot() {
   const status = $('status');
   let seen = 0;
@@ -41,12 +49,12 @@ async function boot() {
   const counter = () => { let last = 0; return (got) => { seen += got - last; last = got; progress(); }; };
   const [wasm, world, png] = await Promise.all([
     fetchBytes('globe.wasm', 'globe.wasm', counter()),
-    fetchBytes('world.bin', 'world.bin', counter()),
+    fetchBytes('world.json', 'world.json', counter()),
     fetchBytes('land.png', 'land.png', counter()),
   ]);
   ({ instance: { exports: e } } = await WebAssembly.instantiate(wasm));
   e.__wasm_call_ctors?.();
-  [db, dbn] = put(world);
+  [db, dbn] = put(fromChunks(world));
   if (!e.gl_check(db, dbn)) throw new Error('world.bin did not load');
   const bmp = await createImageBitmap(new Blob([png], { type: 'image/png' }));
   const c = document.createElement('canvas'); c.width = LW; c.height = LH;

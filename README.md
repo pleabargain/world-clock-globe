@@ -26,7 +26,7 @@ python -m http.server 8000
 # open http://localhost:8000
 ```
 
-`docs/` already contains the built `globe.wasm`, `world.bin` (cities, regions, countries and TZif files) and `land.png` (the land mask).
+`docs/` already contains the built `globe.wasm`, `world.bin` (cities, regions, countries and TZif files; the page loads the same bytes from `world.json`, base64 in JSON, because some hosts only serve text data files to a page) and `land.png` (the land mask).
 
 ## Build it
 
